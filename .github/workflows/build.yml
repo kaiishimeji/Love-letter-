@@ -285,6 +285,8 @@ jobs:
                   if (joyFinger < 0) Move = Vector2.zero;
                   SetKey(KeyCode.W, Move.y > 0.5f);
                   SetKey(KeyCode.S, Move.y < -0.5f);
+                  SetKey(KeyCode.A, Move.x < -0.5f);
+                  SetKey(KeyCode.D, Move.x > 0.5f);
                   for (int i = 0; i < btns.Count; i++)
                   {
                       Btn b = btns[i];
@@ -461,11 +463,14 @@ jobs:
           // Corrige dois problemas do port:
           // 1) O shader das particulas usa GPU instancing (SSBO no vertex shader), que o Mali nao suporta
           //    (erro "vertex shader storage blocks (1) is greater than the maximum (0)"). Desligamos.
-          // 2) Materiais Toony Colors Pro com _Outline = 20 geram o contorno preto gigante. Limitamos.
+          // 2) Os shaders Toony Colors Pro nao tem codigo no build (manchas pretas). Trocamos por Toon/Basic Outline.
           public class MobileFixer : MonoBehaviour
           {
-              const float MaxOutline = 1.0f;
+                        // Efeitos de camera (SSAO, Bloom, MotionBlur, AntiAliasing): pesados no celular e podem
+              // deixar a cena Dream toda branca. false = desligados.
+              const bool KeepImageEffects = false;
               static bool full = true;
+              static float whiteSince = -1f;
 
               public static void RequestFull() { full = true; }
 
@@ -478,7 +483,8 @@ jobs:
                       yield return w;
                       n++;
                       if (full) { full = false; FixMaterials(); }
-                      if (n % 3 == 0) FixParticles();
+                      if (n % 3 == 0) { FixParticles(); FixCameras(); }
+                      WatchDream();
                   }
               }
 
@@ -493,18 +499,93 @@ jobs:
                   catch (System.Exception) { }
               }
 
+              static void FixCameras()
+              {
+                  if (KeepImageEffects) return;
+                  try
+                  {
+                      Camera[] cams = Camera.allCameras;
+                      for (int i = 0; i < cams.Length; i++)
+                      {
+                          MonoBehaviour[] mbs = cams[i].GetComponents<MonoBehaviour>();
+                          for (int j = 0; j < mbs.Length; j++)
+                          {
+                              if (mbs[j] == null || !mbs[j].enabled) continue;
+                              string t = mbs[j].GetType().Name;
+                              if (t == "ScreenSpaceAmbientOcclusion" || t == "Bloom" || t == "MotionBlur" || t == "AntiAliasing")
+                                  mbs[j].enabled = false;
+                          }
+                      }
+                  }
+                  catch (System.Exception) { }
+              }
+
+              // Se a tela da cena Dream ficar toda branca por mais de 8 segundos (imagem "White" do Fade
+              // que nao some), esconde essa imagem para o jogo continuar.
+              static void WatchDream()
+              {
+                  try
+                  {
+                      UnityEngine.SceneManagement.Scene sc = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+                      if (!sc.name.Contains("Dream")) { whiteSince = -1f; return; }
+                      UnityEngine.UI.Image[] imgs = Resources.FindObjectsOfTypeAll<UnityEngine.UI.Image>();
+                      bool white = false;
+                      for (int i = 0; i < imgs.Length; i++)
+                      {
+                          UnityEngine.UI.Image im = imgs[i];
+                          if (im == null || im.name != "White" || !im.gameObject.activeInHierarchy) continue;
+                          if (im.color.a * im.canvasRenderer.GetAlpha() < 0.95f) continue;
+                          white = true;
+                          if (whiteSince < 0f) whiteSince = Time.unscaledTime;
+                          else if (Time.unscaledTime - whiteSince > 8f)
+                          {
+                              Color c = im.color;
+                              c.a = 0f;
+                              im.color = c;
+                              im.canvasRenderer.SetAlpha(0f);
+                              whiteSince = -1f;
+                          }
+                      }
+                      if (!white) whiteSince = -1f;
+                  }
+                  catch (System.Exception) { }
+              }
+
               static void FixMaterials()
               {
                   try
                   {
+                      Shader toon = Shader.Find("Toon/Basic Outline");
+                      if (toon == null) return;
                       Material[] ms = Resources.FindObjectsOfTypeAll<Material>();
+                      Texture ramp = null;
+                      for (int i = 0; i < ms.Length && ramp == null; i++)
+                      {
+                          Material r = ms[i];
+                          if (r != null && r.shader == toon && r.HasProperty("_ToonShade")) ramp = r.GetTexture("_ToonShade");
+                      }
                       for (int i = 0; i < ms.Length; i++)
                       {
                           Material m = ms[i];
                           if (m == null || m.shader == null) continue;
-                          if (!m.shader.name.Contains("Toony Colors Pro")) continue;
-                          if (!m.HasProperty("_Outline")) continue;
-                          if (m.GetFloat("_Outline") > MaxOutline) m.SetFloat("_Outline", MaxOutline);
+                          string n = m.shader.name;
+                          // Os shaders Toony Colors Pro ficaram SEM codigo no build (so sobra o contorno,
+                          // por isso aparecem as manchas pretas). Trocamos por um toon que funciona.
+                          if (!n.Contains("Toony Colors Pro 2") || n.EndsWith("Outline Only")) continue;
+                          Texture tex = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
+                          Color col = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white;
+                          Vector2 sc = m.HasProperty("_MainTex") ? m.GetTextureScale("_MainTex") : Vector2.one;
+                          Vector2 of = m.HasProperty("_MainTex") ? m.GetTextureOffset("_MainTex") : Vector2.zero;
+                          int q = m.renderQueue;
+                          m.shader = toon;
+                          m.SetTexture("_MainTex", tex);
+                          m.SetTextureScale("_MainTex", sc);
+                          m.SetTextureOffset("_MainTex", of);
+                          m.SetColor("_Color", col);
+                          if (ramp != null && m.HasProperty("_ToonShade")) m.SetTexture("_ToonShade", ramp);
+                          if (m.HasProperty("_Outline")) m.SetFloat("_Outline", 0.002f);
+                          if (m.HasProperty("_OutlineColor")) m.SetColor("_OutlineColor", Color.black);
+                          m.renderQueue = q;
                       }
                   }
                   catch (System.Exception) { }
@@ -519,11 +600,11 @@ jobs:
           echo "Chamadas trocadas: $(grep -rho 'TInput\.Get' --include=*.cs . | wc -l)"
           echo "Chamadas originais restantes: $(grep -rhoE '(^|[^.A-Za-z_])Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(' --include=*.cs . | wc -l)"
 
-      - name: Camera olha so pelo toque (ignora joystick e teclas virtuais)
+      - name: Camera principal olha so pelo toque (ignora o joystick)
         run: |
           cd project/Assets/Scripts/Assembly-CSharp
-          for f in $(find . -iname '*Camera*.cs' -o -iname '*Orbit*.cs'); do
-            perl -pi -e 's/TInput\.GetAxisRaw\(/TInput.CamAxis(/g; s/TInput\.GetAxis\(/TInput.CamAxis(/g; s/TInput\.GetKeyDown\(/Input.GetKeyDown(/g; s/TInput\.GetKeyUp\(/Input.GetKeyUp(/g; s/TInput\.GetKey\(/Input.GetKey(/g' "$f"
+          for f in $(find . -name 'CameraController.cs' -o -name 'OrbitCamera.cs'); do
+            perl -pi -e 's/TInput\.GetAxisRaw\(/TInput.CamAxis(/g; s/TInput\.GetAxis\(/TInput.CamAxis(/g' "$f"
             echo "camera ajustada: $f"
           done
           echo "--- arquivos que leem eixos Horizontal/Vertical/Mouse:"
