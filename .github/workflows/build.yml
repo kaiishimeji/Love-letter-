@@ -94,6 +94,7 @@ jobs:
         run: |
           wget -qO - https://hub.unity3d.com/linux/keys/public | gpg --dearmor | sudo tee /usr/share/keyrings/Unity_Technologies_ApS.gpg >/dev/null
           sudo sh -c 'echo "deb [signed-by=/usr/share/keyrings/Unity_Technologies_ApS.gpg] https://hub.unity3d.com/linux/repos/deb stable main" > /etc/apt/sources.list.d/unityhub.list'
+          printf 'Package: unityhub\nPin: version 3.22.6\nPin-Priority: 1001\n' | sudo tee /etc/apt/preferences.d/unityhub >/dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends unityhub=3.22.6 ffmpeg xvfb
           sudo sed -i 's/^\(.*DISPLAY=:.*XAUTHORITY=.*\)\( "\$@" \)2>&1$/\1\2/' /usr/bin/xvfb-run
@@ -109,7 +110,6 @@ jobs:
         with:
           version-file: ${{ github.workspace }}/project/ProjectSettings/ProjectVersion.txt
           build-targets: Android
-          auto-update-hub: false
 
       - name: Ativar licenca Personal
         uses: RageAgainstThePixel/activate-unity-license@v1
