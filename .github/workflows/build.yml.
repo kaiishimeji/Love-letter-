@@ -1,0 +1,117 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      RELEASE_TAG: v1
+      ZIP_NAME: llmtf.zip
+      APP_ID: com.kaiishimeji.loveletter
+    steps:
+      - name: Liberar espaco no disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Baixar e arrumar o projeto
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ZIP_NAME" --dir "$RUNNER_TEMP"
+          unzip -q "$RUNNER_TEMP/$ZIP_NAME" -d "$RUNNER_TEMP/extraido"
+          rm "$RUNNER_TEMP/$ZIP_NAME"
+          VERSION_FILE=$(find "$RUNNER_TEMP/extraido" -path '*ProjectSettings/ProjectVersion.txt' | head -n 1)
+          test -n "$VERSION_FILE" || { echo "ProjectVersion.txt nao encontrado"; exit 1; }
+          PROJ=$(dirname "$(dirname "$VERSION_FILE")")
+          mv "$PROJ" "$GITHUB_WORKSPACE/project"
+          rm -rf "$GITHUB_WORKSPACE/project/Library" "$GITHUB_WORKSPACE/project/obj" "$GITHUB_WORKSPACE/project/.vs"
+          cat "$GITHUB_WORKSPACE/project/ProjectSettings/ProjectVersion.txt"
+          ls "$GITHUB_WORKSPACE/project"
+
+      - name: Criar script de build do Editor
+        run: |
+          mkdir -p project/Assets/Editor
+          cat > project/Assets/Editor/CIBuild.cs <<'EOF'
+          using System.IO;
+          using System.Linq;
+          using UnityEditor;
+          using UnityEngine;
+
+          public static class CIBuild
+          {
+              public static void Build()
+              {
+                  string appId = System.Environment.GetEnvironmentVariable("APP_ID");
+                  string workspace = System.Environment.GetEnvironmentVariable("GITHUB_WORKSPACE");
+
+                  PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.Android, appId);
+                  PlayerSettings.bundleVersion = "0.1";
+                  PlayerSettings.Android.bundleVersionCode = 1;
+                  PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel22;
+                  PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
+                  PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.IL2CPP);
+                  PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARMv7 | AndroidArchitecture.ARM64;
+                  PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Android, ManagedStrippingLevel.Disabled);
+                  PlayerSettings.Android.useCustomKeystore = false;
+                  EditorUserBuildSettings.buildAppBundle = false;
+
+                  string[] scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
+                  if (scenes.Length == 0)
+                  {
+                      Debug.LogWarning("Nenhuma cena ativa no Build Settings. Usando todas as cenas de Assets.");
+                      scenes = AssetDatabase.FindAssets("t:Scene").Select(AssetDatabase.GUIDToAssetPath).Where(p => p.StartsWith("Assets/")).ToArray();
+                  }
+                  Debug.Log("Cenas no build: " + scenes.Length);
+
+                  string outDir = Path.Combine(workspace, "build");
+                  Directory.CreateDirectory(outDir);
+
+                  var options = new BuildPlayerOptions
+                  {
+                      scenes = scenes,
+                      locationPathName = Path.Combine(outDir, "LoveLetter.apk"),
+                      target = BuildTarget.Android,
+                      options = BuildOptions.None
+                  };
+
+                  var report = BuildPipeline.BuildPlayer(options);
+                  if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
+                  {
+                      EditorApplication.Exit(1);
+                  }
+              }
+          }
+          EOF
+
+      - name: Instalar a Unity do projeto (com modulo Android)
+        uses: RageAgainstThePixel/unity-setup@v1
+        with:
+          version-file: ${{ github.workspace }}/project/ProjectSettings/ProjectVersion.txt
+          build-targets: Android
+
+      - name: Ativar licenca Personal
+        uses: RageAgainstThePixel/activate-unity-license@v1
+        with:
+          license: personal
+          username: ${{ secrets.UNITY_EMAIL }}
+          password: ${{ secrets.UNITY_PASSWORD }}
+
+      - name: Compilar o APK
+        uses: RageAgainstThePixel/unity-action@v1
+        with:
+          log-name: build-apk
+          args: -quit -batchmode -nographics -projectPath ${{ github.workspace }}/project -buildTarget Android -executeMethod CIBuild.Build
+
+      - name: Enviar o APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoveLetter-APK
+          path: build/*.apk
+          if-no-files-found: error
