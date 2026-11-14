@@ -326,6 +326,9 @@ jobs:
               public static bool GetKey(KeyCode k) { return Input.GetKey(k) || TouchControls.IsDown(k); }
               public static bool GetKeyDown(KeyCode k) { return Input.GetKeyDown(k) || TouchControls.WasPressed(k); }
               public static bool GetKeyUp(KeyCode k) { return Input.GetKeyUp(k) || TouchControls.WasReleased(k); }
+              public static bool GetKey(string n) { try { return Input.GetKey(n); } catch (System.Exception) { return false; } }
+              public static bool GetKeyDown(string n) { try { return Input.GetKeyDown(n); } catch (System.Exception) { return false; } }
+              public static bool GetKeyUp(string n) { try { return Input.GetKeyUp(n); } catch (System.Exception) { return false; } }
               public static float GetAxis(string n) { return Axis(n, false); }
               public static float GetAxisRaw(string n) { return Axis(n, true); }
 
