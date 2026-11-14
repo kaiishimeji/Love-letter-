@@ -111,6 +111,11 @@ jobs:
               public static Vector2 Look;
 
               static TouchControls instance;
+              const bool ShowDebug = true;
+              static string lastKey = "-";
+              static int errCount;
+              static string lastError = "";
+              GUIStyle dbgStyle;
               static readonly Dictionary<KeyCode, bool> down = new Dictionary<KeyCode, bool>();
               static readonly Dictionary<KeyCode, int> pressedFrame = new Dictionary<KeyCode, int>();
               static readonly Dictionary<KeyCode, int> releasedFrame = new Dictionary<KeyCode, int>();
@@ -152,7 +157,15 @@ jobs:
                   down.TryGetValue(k, out cur);
                   if (on == cur) return;
                   down[k] = on;
-                  if (on) pressedFrame[k] = Time.frameCount; else releasedFrame[k] = Time.frameCount;
+                  if (on) { pressedFrame[k] = Time.frameCount; lastKey = k.ToString(); }
+                  else releasedFrame[k] = Time.frameCount;
+              }
+
+              static void OnLog(string cond, string stack, LogType type)
+              {
+                  if (type != LogType.Exception && type != LogType.Error) return;
+                  errCount++;
+                  lastError = cond.Length > 140 ? cond.Substring(0, 140) : cond;
               }
 
               void AddBtn(string label, KeyCode key)
@@ -166,6 +179,7 @@ jobs:
               void Awake()
               {
                   circle = MakeCircle(128);
+                  Application.logMessageReceived += OnLog;
                   AddBtn("Esc", KeyCode.Escape);
                   AddBtn("Shift", KeyCode.LeftShift);
                   AddBtn("Tab", KeyCode.Tab);
@@ -295,6 +309,18 @@ jobs:
                       GUI.Label(gr, b.label, style);
                   }
                   GUI.color = Color.white;
+                  if (ShowDebug)
+                  {
+                      if (dbgStyle == null)
+                      {
+                          dbgStyle = new GUIStyle(GUI.skin.label);
+                          dbgStyle.alignment = TextAnchor.UpperLeft;
+                          dbgStyle.wordWrap = true;
+                          dbgStyle.normal.textColor = Color.yellow;
+                      }
+                      dbgStyle.fontSize = Mathf.RoundToInt(unit * 0.2f);
+                      GUI.Label(new Rect(Screen.width * 0.18f, 4f, Screen.width * 0.64f, unit * 1.2f), "tecla: " + lastKey + " | erros: " + errCount + "\n" + lastError, dbgStyle);
+                  }
               }
 
               static Texture2D MakeCircle(int s)
@@ -396,6 +422,12 @@ jobs:
           grep -rlE 'Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(' --include=*.cs . | xargs perl -pi -e 's/(?<![\.\w])Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(/TInput.$1(/g'
           echo "Chamadas trocadas: $(grep -rho 'TInput\.Get' --include=*.cs . | wc -l)"
           echo "Chamadas originais restantes: $(grep -rhoE '(^|[^.A-Za-z_])Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(' --include=*.cs . | wc -l)"
+
+      - name: Corrigir pasta de configuracao no Android
+        run: |
+          cd project/Assets/Scripts/Assembly-CSharp
+          perl -pi -e 's/Environment\.GetFolderPath\(Environment\.SpecialFolder\.MyDocuments\)/Application.persistentDataPath/g' GameConfig.cs
+          grep -n "persistentDataPath" GameConfig.cs
 
       - name: Instalar Unity Hub 3.22.6 (versao antiga, caminho /opt)
         run: |
