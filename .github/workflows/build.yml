@@ -90,11 +90,26 @@ jobs:
           }
           EOF
 
+      - name: Instalar Unity Hub 3.22.6 (versao antiga, caminho /opt)
+        run: |
+          wget -qO - https://hub.unity3d.com/linux/keys/public | gpg --dearmor | sudo tee /usr/share/keyrings/Unity_Technologies_ApS.gpg >/dev/null
+          sudo sh -c 'echo "deb [signed-by=/usr/share/keyrings/Unity_Technologies_ApS.gpg] https://hub.unity3d.com/linux/repos/deb stable main" > /etc/apt/sources.list.d/unityhub.list'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unityhub=3.22.6 ffmpeg xvfb
+          sudo sed -i 's/^\(.*DISPLAY=:.*XAUTHORITY=.*\)\( "\$@" \)2>&1$/\1\2/' /usr/bin/xvfb-run
+          if [ ! -x /opt/unityhub/unityhub ] && [ -x /usr/lib/unityhub/unityhub ]; then
+            sudo ln -s /usr/lib/unityhub /opt/unityhub
+          fi
+          printf '#!/bin/bash\nxvfb-run --auto-servernum /opt/unityhub/unityhub "$@" 2>/dev/null' | sudo tee /usr/bin/unity-hub >/dev/null
+          sudo chmod 777 /usr/bin/unity-hub
+          ls -la /opt/unityhub/unityhub
+
       - name: Instalar a Unity do projeto (com modulo Android)
         uses: RageAgainstThePixel/unity-setup@v1
         with:
           version-file: ${{ github.workspace }}/project/ProjectSettings/ProjectVersion.txt
           build-targets: Android
+          auto-update-hub: false
 
       - name: Ativar licenca Personal
         uses: RageAgainstThePixel/activate-unity-license@v1
