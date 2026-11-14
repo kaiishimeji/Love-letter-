@@ -57,7 +57,9 @@ jobs:
                   PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel22;
                   PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
                   PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.IL2CPP);
-                  PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARMv7 | AndroidArchitecture.ARM64;
+                  PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+                  PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
+                  PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new UnityEngine.Rendering.GraphicsDeviceType[] { UnityEngine.Rendering.GraphicsDeviceType.OpenGLES3 });
                   PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Android, ManagedStrippingLevel.Disabled);
                   PlayerSettings.Android.useCustomKeystore = false;
                   EditorUserBuildSettings.buildAppBundle = false;
@@ -83,7 +85,7 @@ jobs:
                       scenes = scenes,
                       locationPathName = Path.Combine(outDir, "LoveLetter.apk"),
                       target = BuildTarget.Android,
-                      options = BuildOptions.None
+                      options = BuildOptions.CompressWithLz4
                   };
 
                   var report = BuildPipeline.BuildPlayer(options);
@@ -339,6 +341,50 @@ jobs:
                   return v;
               }
           }
+
+          // Ajustes de desempenho para celulares de entrada (ex.: Moto G24).
+          // Mexa nos 3 valores abaixo pra equilibrar qualidade x desempenho.
+          public static class MobileTune
+          {
+              const int Fps = 30;              // limite de quadros por segundo
+              const float RenderScale = 0.75f; // 1 = resolucao nativa; menor = mais leve
+              const int TextureLimit = 1;      // 0 = texturas cheias, 1 = metade (usa menos memoria)
+
+              static bool resized;
+
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+              static void Boot()
+              {
+                  if (Application.platform != RuntimePlatform.Android) return;
+                  UnityEngine.SceneManagement.SceneManager.sceneLoaded += OnLoaded;
+                  Apply();
+              }
+
+              static void OnLoaded(UnityEngine.SceneManagement.Scene s, UnityEngine.SceneManagement.LoadSceneMode m)
+              {
+                  Apply();
+              }
+
+              static void Apply()
+              {
+                  QualitySettings.vSyncCount = 0;
+                  QualitySettings.antiAliasing = 0;
+                  QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
+                  QualitySettings.pixelLightCount = 1;
+                  QualitySettings.softParticles = false;
+                  QualitySettings.realtimeReflectionProbes = false;
+                  QualitySettings.shadowDistance = Mathf.Min(QualitySettings.shadowDistance, 20f);
+                  QualitySettings.masterTextureLimit = TextureLimit;
+                  Application.targetFrameRate = Fps;
+                  if (!resized && Screen.height > 540)
+                  {
+                      resized = true;
+                      int h = Mathf.RoundToInt(Screen.height * RenderScale);
+                      int w = Mathf.RoundToInt(Screen.width * RenderScale);
+                      Screen.SetResolution(w, h, true);
+                  }
+              }
+          }
           CSEOF
 
       - name: Trocar leituras de teclado pelas que aceitam toque
@@ -397,3 +443,17 @@ jobs:
           ls -la /opt || true
           ls -la /opt/unityhub 2>/dev/null | head -30 || echo "sem /opt/unityhub"
           apt-cache policy unityhub | head -10 || true
+
+      - name: Resumo dos erros do Unity
+        if: failure()
+        run: |
+          LOGS="$HOME/.config/unity3d/Editor.log $(find "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "$HOME" -name '*.log' -size +200k 2>/dev/null | head -5)"
+          for f in $LOGS; do
+            [ -f "$f" ] || continue
+            echo "=============== $f ($(wc -l < "$f") linhas)"
+            echo "--- erros de compilacao (error CS):"
+            grep -E "error CS[0-9]+" "$f" | sed 's/^.*Assets\//Assets\//' | awk '!seen[$0]++' | head -40
+            echo "--- total de linhas com error CS: $(grep -cE 'error CS[0-9]+' "$f")"
+            echo "--- outras falhas:"
+            grep -nE "Scripts have compiler errors|Build Failed|BuildFailedException|Aborting batchmode|Android SDK|NDK|Gradle|FAILURE|Exception:" "$f" | awk '!seen[$0]++' | head -30
+          done
