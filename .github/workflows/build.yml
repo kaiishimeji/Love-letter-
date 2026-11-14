@@ -115,3 +115,12 @@ jobs:
           name: LoveLetter-APK
           path: build/*.apk
           if-no-files-found: error
+
+      - name: Diagnostico do Unity Hub
+        if: always()
+        run: |
+          dpkg -l | grep -i unityhub || echo "pacote unityhub NAO instalado"
+          dpkg -L unityhub 2>/dev/null | head -40 || true
+          ls -la /opt || true
+          ls -la /opt/unityhub 2>/dev/null | head -30 || echo "sem /opt/unityhub"
+          apt-cache policy unityhub | head -10 || true
