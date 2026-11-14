@@ -61,6 +61,11 @@ jobs:
                   PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Android, ManagedStrippingLevel.Disabled);
                   PlayerSettings.Android.useCustomKeystore = false;
                   EditorUserBuildSettings.buildAppBundle = false;
+                  PlayerSettings.defaultInterfaceOrientation = UIOrientation.AutoRotation;
+                  PlayerSettings.allowedAutorotateToPortrait = false;
+                  PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
+                  PlayerSettings.allowedAutorotateToLandscapeLeft = true;
+                  PlayerSettings.allowedAutorotateToLandscapeRight = true;
 
                   string[] scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
                   if (scenes.Length == 0)
@@ -89,6 +94,259 @@ jobs:
               }
           }
           EOF
+
+      - name: Criar camada de toque (joystick e botoes)
+        run: |
+          cat > project/Assets/TouchControls.cs <<'CSEOF'
+          using System.Collections.Generic;
+          using UnityEngine;
+
+          // Camada de toque: joystick (esquerda), botoes (direita) e olhar arrastando a tela.
+          [DefaultExecutionOrder(-10000)]
+          public class TouchControls : MonoBehaviour
+          {
+              public static Vector2 Move;
+              public static Vector2 Look;
+
+              static TouchControls instance;
+              static readonly Dictionary<KeyCode, bool> down = new Dictionary<KeyCode, bool>();
+              static readonly Dictionary<KeyCode, int> pressedFrame = new Dictionary<KeyCode, int>();
+              static readonly Dictionary<KeyCode, int> releasedFrame = new Dictionary<KeyCode, int>();
+
+              class Btn
+              {
+                  public string label;
+                  public KeyCode key;
+                  public Rect r;
+                  public int finger = -1;
+              }
+
+              readonly List<Btn> btns = new List<Btn>();
+              Texture2D circle;
+              GUIStyle style;
+              Vector2 joyCenter;
+              float joyRadius;
+              float unit;
+              int joyFinger = -1;
+              int lookFinger = -1;
+              const float LookScale = 0.12f;
+
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+              static void Boot()
+              {
+                  if (Application.platform != RuntimePlatform.Android || instance != null) return;
+                  GameObject go = new GameObject("TouchControls");
+                  DontDestroyOnLoad(go);
+                  instance = go.AddComponent<TouchControls>();
+              }
+
+              public static bool IsDown(KeyCode k) { bool v; return down.TryGetValue(k, out v) && v; }
+              public static bool WasPressed(KeyCode k) { int f; return pressedFrame.TryGetValue(k, out f) && f == Time.frameCount; }
+              public static bool WasReleased(KeyCode k) { int f; return releasedFrame.TryGetValue(k, out f) && f == Time.frameCount; }
+
+              static void SetKey(KeyCode k, bool on)
+              {
+                  bool cur;
+                  down.TryGetValue(k, out cur);
+                  if (on == cur) return;
+                  down[k] = on;
+                  if (on) pressedFrame[k] = Time.frameCount; else releasedFrame[k] = Time.frameCount;
+              }
+
+              void AddBtn(string label, KeyCode key)
+              {
+                  Btn b = new Btn();
+                  b.label = label;
+                  b.key = key;
+                  btns.Add(b);
+              }
+
+              void Awake()
+              {
+                  circle = MakeCircle(128);
+                  AddBtn("Esc", KeyCode.Escape);
+                  AddBtn("Shift", KeyCode.LeftShift);
+                  AddBtn("Tab", KeyCode.Tab);
+                  AddBtn("1", KeyCode.Alpha1);
+                  AddBtn("C", KeyCode.C);
+                  AddBtn("R", KeyCode.R);
+                  AddBtn("Q", KeyCode.Q);
+                  AddBtn("F", KeyCode.F);
+                  AddBtn("E", KeyCode.E);
+                  Layout();
+              }
+
+              void Layout()
+              {
+                  float w = Screen.width;
+                  float h = Screen.height;
+                  unit = Mathf.Min(w, h) * 0.17f;
+                  float g = unit * 0.12f;
+                  float m = unit * 0.3f;
+                  joyRadius = unit * 1.15f;
+                  joyCenter = new Vector2(m + joyRadius * 1.1f, m + joyRadius * 1.1f);
+                  int[] rows = { -1, 0, 0, 1, 1, 1, 2, 2, 2 };
+                  int[] cols = { -1, 1, 2, 0, 1, 2, 0, 1, 2 };
+                  for (int i = 1; i < btns.Count; i++)
+                  {
+                      float x = w - m - unit - (2 - cols[i]) * (unit + g);
+                      float y = m + (2 - rows[i]) * (unit + g);
+                      btns[i].r = new Rect(x, y, unit, unit);
+                  }
+                  float s = unit * 0.75f;
+                  btns[0].r = new Rect(m, h - m - s, s, s);
+              }
+
+              void Begin(Touch t)
+              {
+                  Vector2 p = t.position;
+                  if (joyFinger < 0 && (p - joyCenter).magnitude < joyRadius * 1.7f)
+                  {
+                      joyFinger = t.fingerId;
+                      return;
+                  }
+                  float pad = unit * 0.1f;
+                  for (int i = 0; i < btns.Count; i++)
+                  {
+                      Rect b = btns[i].r;
+                      Rect r = new Rect(b.x - pad, b.y - pad, b.width + pad * 2f, b.height + pad * 2f);
+                      if (btns[i].finger < 0 && r.Contains(p))
+                      {
+                          btns[i].finger = t.fingerId;
+                          return;
+                      }
+                  }
+                  if (lookFinger < 0 && p.x > Screen.width * 0.3f) lookFinger = t.fingerId;
+              }
+
+              void End(int id)
+              {
+                  if (joyFinger == id) joyFinger = -1;
+                  if (lookFinger == id) lookFinger = -1;
+                  for (int i = 0; i < btns.Count; i++)
+                      if (btns[i].finger == id) btns[i].finger = -1;
+              }
+
+              void Hold(Touch t)
+              {
+                  if (t.fingerId == joyFinger)
+                  {
+                      Vector2 v = (t.position - joyCenter) / joyRadius;
+                      if (v.magnitude > 1f) v = v.normalized;
+                      if (v.magnitude < 0.15f) v = Vector2.zero;
+                      Move = v;
+                  }
+                  else if (t.fingerId == lookFinger)
+                  {
+                      Look += t.deltaPosition * LookScale;
+                  }
+              }
+
+              void Update()
+              {
+                  Layout();
+                  Look = Vector2.zero;
+                  Touch[] touches = Input.touches;
+                  if (touches.Length == 0)
+                  {
+                      joyFinger = -1;
+                      lookFinger = -1;
+                      for (int i = 0; i < btns.Count; i++) btns[i].finger = -1;
+                  }
+                  for (int i = 0; i < touches.Length; i++)
+                  {
+                      Touch t = touches[i];
+                      if (t.phase == TouchPhase.Began) Begin(t);
+                      if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) End(t.fingerId);
+                      else Hold(t);
+                  }
+                  if (joyFinger < 0) Move = Vector2.zero;
+                  SetKey(KeyCode.W, Move.y > 0.5f);
+                  SetKey(KeyCode.S, Move.y < -0.5f);
+                  for (int i = 0; i < btns.Count; i++) SetKey(btns[i].key, btns[i].finger >= 0);
+              }
+
+              void OnGUI()
+              {
+                  if (style == null)
+                  {
+                      style = new GUIStyle(GUI.skin.label);
+                      style.alignment = TextAnchor.MiddleCenter;
+                      style.normal.textColor = Color.white;
+                  }
+                  if (Event.current.type != EventType.Repaint) return;
+                  float h = Screen.height;
+                  style.fontSize = Mathf.RoundToInt(unit * 0.32f);
+                  GUI.color = new Color(1f, 1f, 1f, 0.45f);
+                  GUI.DrawTexture(new Rect(joyCenter.x - joyRadius, h - joyCenter.y - joyRadius, joyRadius * 2f, joyRadius * 2f), circle);
+                  Vector2 k = joyCenter + Move * joyRadius * 0.6f;
+                  float kr = joyRadius * 0.42f;
+                  GUI.color = new Color(1f, 1f, 1f, 0.8f);
+                  GUI.DrawTexture(new Rect(k.x - kr, h - k.y - kr, kr * 2f, kr * 2f), circle);
+                  for (int i = 0; i < btns.Count; i++)
+                  {
+                      Btn b = btns[i];
+                      Rect gr = new Rect(b.r.x, h - b.r.yMax, b.r.width, b.r.height);
+                      GUI.color = new Color(1f, 1f, 1f, b.finger >= 0 ? 0.95f : 0.5f);
+                      GUI.DrawTexture(gr, circle);
+                      GUI.color = Color.white;
+                      GUI.Label(gr, b.label, style);
+                  }
+                  GUI.color = Color.white;
+              }
+
+              static Texture2D MakeCircle(int s)
+              {
+                  Texture2D t = new Texture2D(s, s, TextureFormat.RGBA32, false);
+                  float c = (s - 1) * 0.5f;
+                  float r = s * 0.5f;
+                  Color[] px = new Color[s * s];
+                  for (int y = 0; y < s; y++)
+                  {
+                      for (int x = 0; x < s; x++)
+                      {
+                          float d = Mathf.Sqrt((x - c) * (x - c) + (y - c) * (y - c)) / r;
+                          float edge = Mathf.Clamp01((1f - d) * r);
+                          float a = (d > 0.93f ? 1f : 0.35f) * edge;
+                          px[y * s + x] = new Color(1f, 1f, 1f, a);
+                      }
+                  }
+                  t.SetPixels(px);
+                  t.Apply();
+                  t.filterMode = FilterMode.Bilinear;
+                  return t;
+              }
+          }
+
+          // Substitui Input.GetKey*/GetAxis* pelas versoes que tambem aceitam o toque.
+          public static class TInput
+          {
+              public static bool GetKey(KeyCode k) { return Input.GetKey(k) || TouchControls.IsDown(k); }
+              public static bool GetKeyDown(KeyCode k) { return Input.GetKeyDown(k) || TouchControls.WasPressed(k); }
+              public static bool GetKeyUp(KeyCode k) { return Input.GetKeyUp(k) || TouchControls.WasReleased(k); }
+              public static float GetAxis(string n) { return Axis(n, false); }
+              public static float GetAxisRaw(string n) { return Axis(n, true); }
+
+              static float Axis(string n, bool raw)
+              {
+                  float v;
+                  try { v = raw ? Input.GetAxisRaw(n) : Input.GetAxis(n); }
+                  catch (System.Exception) { return 0f; }
+                  if (n == "Horizontal") return Mathf.Clamp(v + TouchControls.Move.x, -1f, 1f);
+                  if (n == "Vertical") return Mathf.Clamp(v + TouchControls.Move.y, -1f, 1f);
+                  if (n == "Mouse X") return v + TouchControls.Look.x;
+                  if (n == "Mouse Y") return v + TouchControls.Look.y;
+                  return v;
+              }
+          }
+          CSEOF
+
+      - name: Trocar leituras de teclado pelas que aceitam toque
+        run: |
+          cd project/Assets/Scripts/Assembly-CSharp
+          grep -rlE 'Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(' --include=*.cs . | xargs perl -pi -e 's/(?<![\.\w])Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(/TInput.$1(/g'
+          echo "Chamadas trocadas: $(grep -rho 'TInput\.Get' --include=*.cs . | wc -l)"
+          echo "Chamadas originais restantes: $(grep -rhoE '(^|[^.A-Za-z_])Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(' --include=*.cs . | wc -l)"
 
       - name: Instalar Unity Hub 3.22.6 (versao antiga, caminho /opt)
         run: |
