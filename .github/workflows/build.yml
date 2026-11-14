@@ -62,6 +62,9 @@ jobs:
                   PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new UnityEngine.Rendering.GraphicsDeviceType[] { UnityEngine.Rendering.GraphicsDeviceType.OpenGLES3 });
                   PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Android, ManagedStrippingLevel.Disabled);
                   PlayerSettings.Android.useCustomKeystore = false;
+                  PlayerSettings.SetIl2CppCompilerConfiguration(BuildTargetGroup.Android, Il2CppCompilerConfiguration.Release);
+                  PlayerSettings.SetMobileMTRendering(BuildTargetGroup.Android, true);
+                  PlayerSettings.gpuSkinning = true;
                   EditorUserBuildSettings.buildAppBundle = false;
                   PlayerSettings.defaultInterfaceOrientation = UIOrientation.AutoRotation;
                   PlayerSettings.allowedAutorotateToPortrait = false;
@@ -100,6 +103,7 @@ jobs:
       - name: Criar camada de toque (joystick e botoes)
         run: |
           cat > project/Assets/TouchControls.cs <<'CSEOF'
+          using System.Collections;
           using System.Collections.Generic;
           using UnityEngine;
 
@@ -113,6 +117,7 @@ jobs:
               static TouchControls instance;
               const bool ShowDebug = true;
               static string lastKey = "-";
+              static bool shiftOn; // Shift vira liga/desliga: 1 toque corre, outro toque anda
               static int errCount;
               static string lastError = "";
               GUIStyle dbgStyle;
@@ -126,6 +131,7 @@ jobs:
                   public KeyCode key;
                   public Rect r;
                   public int finger = -1;
+                  public bool wasHeld;
               }
 
               readonly List<Btn> btns = new List<Btn>();
@@ -279,7 +285,18 @@ jobs:
                   if (joyFinger < 0) Move = Vector2.zero;
                   SetKey(KeyCode.W, Move.y > 0.5f);
                   SetKey(KeyCode.S, Move.y < -0.5f);
-                  for (int i = 0; i < btns.Count; i++) SetKey(btns[i].key, btns[i].finger >= 0);
+                  for (int i = 0; i < btns.Count; i++)
+                  {
+                      Btn b = btns[i];
+                      bool held = b.finger >= 0;
+                      if (b.key == KeyCode.LeftShift)
+                      {
+                          if (held && !b.wasHeld) shiftOn = !shiftOn;
+                          SetKey(b.key, shiftOn);
+                      }
+                      else SetKey(b.key, held);
+                      b.wasHeld = held;
+                  }
               }
 
               void OnGUI()
@@ -303,7 +320,7 @@ jobs:
                   {
                       Btn b = btns[i];
                       Rect gr = new Rect(b.r.x, h - b.r.yMax, b.r.width, b.r.height);
-                      GUI.color = new Color(1f, 1f, 1f, b.finger >= 0 ? 0.95f : 0.5f);
+                      GUI.color = new Color(1f, 1f, 1f, (b.finger >= 0 || (b.key == KeyCode.LeftShift && shiftOn)) ? 0.95f : 0.5f);
                       GUI.DrawTexture(gr, circle);
                       GUI.color = Color.white;
                       GUI.Label(gr, b.label, style);
@@ -358,6 +375,13 @@ jobs:
               public static float GetAxis(string n) { return Axis(n, false); }
               public static float GetAxisRaw(string n) { return Axis(n, true); }
 
+              // Usado nos scripts de camera: olhar pelo toque, sem joystick/teclas virtuais.
+              public static float CamAxis(string n)
+              {
+                  if (n == "Mouse X" || n == "Mouse Y") return Axis(n, false);
+                  try { return Input.GetAxis(n); } catch (System.Exception) { return 0f; }
+              }
+
               static float Axis(string n, bool raw)
               {
                   float v;
@@ -365,19 +389,22 @@ jobs:
                   catch (System.Exception) { return 0f; }
                   if (n == "Horizontal") return Mathf.Clamp(v + TouchControls.Move.x, -1f, 1f);
                   if (n == "Vertical") return Mathf.Clamp(v + TouchControls.Move.y, -1f, 1f);
-                  if (n == "Mouse X") return v + TouchControls.Look.x;
-                  if (n == "Mouse Y") return v + TouchControls.Look.y;
+                  // No Android o Unity transforma QUALQUER dedo em "mouse" (inclusive o do joystick).
+                  // Por isso o mouse e ignorado aqui: a camera so olha pelo dedo de olhar.
+                  if (n == "Mouse X") return Application.platform == RuntimePlatform.Android ? TouchControls.Look.x : v;
+                  if (n == "Mouse Y") return Application.platform == RuntimePlatform.Android ? TouchControls.Look.y : v;
                   return v;
               }
           }
 
-          // Ajustes de desempenho para celulares de entrada (ex.: Moto G24).
-          // Mexa nos 3 valores abaixo pra equilibrar qualidade x desempenho.
+          // Ajustes de desempenho e correcoes para celulares de entrada (ex.: Moto G24).
+          // Mexa nos valores abaixo pra equilibrar qualidade x desempenho.
           public static class MobileTune
           {
-              const int Fps = 30;              // limite de quadros por segundo
-              const float RenderScale = 0.75f; // 1 = resolucao nativa; menor = mais leve
+              const int Fps = 60;              // limite de quadros por segundo (se esquentar, volte pra 30)
+              const float RenderScale = 0.7f;  // 1 = resolucao nativa; menor = mais leve
               const int TextureLimit = 1;      // 0 = texturas cheias, 1 = metade (usa menos memoria)
+              const bool Shadows = false;      // sombras em tempo real (as mais pesadas do jogo)
 
               static bool resized;
 
@@ -389,9 +416,19 @@ jobs:
                   Apply();
               }
 
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+              static void BootFixer()
+              {
+                  if (Application.platform != RuntimePlatform.Android) return;
+                  GameObject go = new GameObject("MobileFixer");
+                  Object.DontDestroyOnLoad(go);
+                  go.AddComponent<MobileFixer>();
+              }
+
               static void OnLoaded(UnityEngine.SceneManagement.Scene s, UnityEngine.SceneManagement.LoadSceneMode m)
               {
                   Apply();
+                  MobileFixer.RequestFull();
               }
 
               static void Apply()
@@ -402,7 +439,13 @@ jobs:
                   QualitySettings.pixelLightCount = 1;
                   QualitySettings.softParticles = false;
                   QualitySettings.realtimeReflectionProbes = false;
-                  QualitySettings.shadowDistance = Mathf.Min(QualitySettings.shadowDistance, 20f);
+                  QualitySettings.skinWeights = SkinWeights.TwoBones;
+                  QualitySettings.lodBias = 0.8f;
+                  QualitySettings.particleRaycastBudget = 16;
+                  QualitySettings.asyncUploadTimeSlice = 4;
+                  QualitySettings.asyncUploadBufferSize = 16;
+                  if (!Shadows) QualitySettings.shadows = ShadowQuality.Disable;
+                  else QualitySettings.shadowDistance = Mathf.Min(QualitySettings.shadowDistance, 20f);
                   QualitySettings.masterTextureLimit = TextureLimit;
                   Application.targetFrameRate = Fps;
                   if (!resized && Screen.height > 540)
@@ -414,6 +457,59 @@ jobs:
                   }
               }
           }
+
+          // Corrige dois problemas do port:
+          // 1) O shader das particulas usa GPU instancing (SSBO no vertex shader), que o Mali nao suporta
+          //    (erro "vertex shader storage blocks (1) is greater than the maximum (0)"). Desligamos.
+          // 2) Materiais Toony Colors Pro com _Outline = 20 geram o contorno preto gigante. Limitamos.
+          public class MobileFixer : MonoBehaviour
+          {
+              const float MaxOutline = 1.0f;
+              static bool full = true;
+
+              public static void RequestFull() { full = true; }
+
+              IEnumerator Start()
+              {
+                  WaitForSeconds w = new WaitForSeconds(1.5f);
+                  int n = 0;
+                  while (true)
+                  {
+                      yield return w;
+                      n++;
+                      if (full) { full = false; FixMaterials(); }
+                      if (n % 3 == 0) FixParticles();
+                  }
+              }
+
+              static void FixParticles()
+              {
+                  try
+                  {
+                      ParticleSystemRenderer[] ps = Resources.FindObjectsOfTypeAll<ParticleSystemRenderer>();
+                      for (int i = 0; i < ps.Length; i++)
+                          if (ps[i] != null && ps[i].enableGPUInstancing) ps[i].enableGPUInstancing = false;
+                  }
+                  catch (System.Exception) { }
+              }
+
+              static void FixMaterials()
+              {
+                  try
+                  {
+                      Material[] ms = Resources.FindObjectsOfTypeAll<Material>();
+                      for (int i = 0; i < ms.Length; i++)
+                      {
+                          Material m = ms[i];
+                          if (m == null || m.shader == null) continue;
+                          if (!m.shader.name.Contains("Toony Colors Pro")) continue;
+                          if (!m.HasProperty("_Outline")) continue;
+                          if (m.GetFloat("_Outline") > MaxOutline) m.SetFloat("_Outline", MaxOutline);
+                      }
+                  }
+                  catch (System.Exception) { }
+              }
+          }
           CSEOF
 
       - name: Trocar leituras de teclado pelas que aceitam toque
@@ -422,6 +518,16 @@ jobs:
           grep -rlE 'Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(' --include=*.cs . | xargs perl -pi -e 's/(?<![\.\w])Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(/TInput.$1(/g'
           echo "Chamadas trocadas: $(grep -rho 'TInput\.Get' --include=*.cs . | wc -l)"
           echo "Chamadas originais restantes: $(grep -rhoE '(^|[^.A-Za-z_])Input\.(GetKeyDown|GetKeyUp|GetKey|GetAxisRaw|GetAxis)\(' --include=*.cs . | wc -l)"
+
+      - name: Camera olha so pelo toque (ignora joystick e teclas virtuais)
+        run: |
+          cd project/Assets/Scripts/Assembly-CSharp
+          for f in $(find . -iname '*Camera*.cs' -o -iname '*Orbit*.cs'); do
+            perl -pi -e 's/TInput\.GetAxisRaw\(/TInput.CamAxis(/g; s/TInput\.GetAxis\(/TInput.CamAxis(/g; s/TInput\.GetKeyDown\(/Input.GetKeyDown(/g; s/TInput\.GetKeyUp\(/Input.GetKeyUp(/g; s/TInput\.GetKey\(/Input.GetKey(/g' "$f"
+            echo "camera ajustada: $f"
+          done
+          echo "--- arquivos que leem eixos Horizontal/Vertical/Mouse:"
+          grep -rlE 'TInput\.(GetAxis|GetAxisRaw|CamAxis)\("(Horizontal|Vertical|Mouse X|Mouse Y)"' --include=*.cs . | head -30 || true
 
       - name: Corrigir pasta de configuracao no Android
         run: |
