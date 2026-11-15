@@ -574,7 +574,7 @@ jobs:
 
               static Shader toonShader;
               static Shader invisibleShader;
-              const float OutlineWidth = 0.005f; // espessura do contorno fino (0 = sem contorno)
+              const float OutlineWidth = 0.002f; // espessura do contorno fino (0 = sem contorno)
 
               // Troca shaders quebrados do jogo por um toon simples (com contorno fino proprio).
               // Materiais "so contorno" ficam invisiveis; folhas viram toon com recorte, dos dois lados.
@@ -786,6 +786,127 @@ jobs:
           cd project/Assets/Scripts/Assembly-CSharp
           perl -pi -e 's/TextureFormat\.DXT1/TextureFormat.RGBA32/g' PhoneUIManager.cs
           echo "Texturas RGBA32 na galeria: $(grep -c 'TextureFormat.RGBA32' PhoneUIManager.cs)"
+
+      - name: Ajustes de NPC (rotinas livres, Daiki de seg a sex e conversa privada)
+        run: |
+          cat > patch_rotinas.py <<'PYEOF'
+          import sys, re
+          path = sys.argv[1]
+          src = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+
+          METHOD = '''    // ROTINA LIVRE: Kaiya (5) e Taro/Senpai (1) de quarta a sexta, Daiki (11) de segunda a sexta, andam por varios
+              // pontos do colegio em vez de ficarem parados no armario de sapatos. Mudam de ponto a cada
+              // SlotMin minutos do relogio do jogo. Kaiya e Taro tambem sobem pro andar de cima.
+              private static void FDAdd(System.Collections.Generic.List<Transform> l, Transform[] a, int i)
+              {
+                  if (a != null && i >= 0 && i < a.Length && a[i] != null)
+                  {
+                      l.Add(a[i]);
+                  }
+              }
+
+              private bool FreeDayRoutine()
+              {
+                  const int SlotMin = 15;
+                  if (PlayerPrefs.GetInt("Week") != 1)
+                  {
+                      return false;
+                  }
+                  if (ID != 1 && ID != 5 && ID != 11)
+                  {
+                      return false;
+                  }
+                  int day = PlayerPrefs.GetInt("Day");
+                  if (day < 1 || day > 5 || (day < 3 && ID != 11))
+                  {
+                      return false;
+                  }
+                  int hr = ClockScript.Hour;
+                  if (ID == 11 && day < 3)
+                  {
+                      if (day == 1 && hr == 4)
+                      {
+                          return false;
+                      }
+                      if (day == 2 && (hr == 7 || hr == 1 || hr == 4 || hr == 5 || (hr == 3 && ClockScript.Minute >= 30)))
+                      {
+                          return false;
+                      }
+                  }
+                  System.Collections.Generic.List<Transform> pts = new System.Collections.Generic.List<Transform>();
+                  for (int i = 0; i < 4; i++)
+                  {
+                      FDAdd(pts, Patrol, i);
+                  }
+                  FDAdd(pts, NormalDestinations, 1);
+                  FDAdd(pts, NormalDestinations, 2);
+                  if (ID == 5)
+                  {
+                      FDAdd(pts, RivalDestinations, 0);
+                      FDAdd(pts, RivalDestinations, 1);
+                      FDAdd(pts, RivalDestinations, 4);
+                  }
+                  if (ID == 1)
+                  {
+                      FDAdd(pts, RivalDestinations, 1);
+                      FDAdd(pts, RivalDestinations, 2);
+                      FDAdd(pts, SpecialDestinations, 3);
+                  }
+                  if (ID == 11)
+                  {
+                      FDAdd(pts, RivalDestinations, 0);
+                      FDAdd(pts, RivalDestinations, 1);
+                      FDAdd(pts, RivalDestinations, 2);
+                  }
+                  if (pts.Count == 0)
+                  {
+                      return false;
+                  }
+                  int h = hr;
+                  if (h < 7)
+                  {
+                      h += 12;
+                  }
+                  int slot = (h * 60 + ClockScript.Minute) / SlotMin;
+                  ABJICKHBCFF = pts[(slot * 7 + day * 2 + ID) % pts.Count];
+                  Agent.stoppingDistance = 0.1f;
+                  return true;
+              }
+
+          '''
+
+          # 1) injeta o metodo antes de DCGDNPMLMKD
+          anchor = re.search(r'(?m)^\tprivate void DCGDNPMLMKD\(\)', src)
+          if not anchor:
+              print("ERRO: ancora DCGDNPMLMKD nao encontrada"); sys.exit(1)
+          if 'FreeDayRoutine' not in src:
+              src = src[:anchor.start()] + METHOD + src[anchor.start():]
+
+          # 2) chama a rotina antes do ramo dos alunos comuns (nas copias da funcao de destino)
+          target = 'if (ID != RivalID && ID != SenpaiID && ID != InfoID && ID != SuitorID)'
+          lines = src.split('\n')
+          out = []; n = 0
+          for l in lines:
+              if l.strip() == target:
+                  indent = l[:len(l) - len(l.lstrip())]
+                  out.append(indent + 'if (FreeDayRoutine())')
+                  out.append(indent + '{')
+                  out.append(indent + '\treturn;')
+                  out.append(indent + '}')
+                  n += 1
+              out.append(l)
+          src = '\n'.join(out)
+          # 3) chance de um NPC aceitar conversar em privado com outro NPC: 25% -> 80%
+          ACEITAR = 80
+          c = src.count('int num3 = 25;')
+          src = src.replace('int num3 = 25;', 'int num3 = %d;' % ACEITAR)
+          print("Chance de aceitar conversa privada: 25 -> %d (%d ocorrencia)" % (ACEITAR, c))
+          open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(src)
+          print("Rotina livre ligada em", n, "ponto(s) do StudentScript.cs")
+          if n == 0 or c != 1:
+              sys.exit(1)
+          PYEOF
+          python3 patch_rotinas.py project/Assets/Scripts/Assembly-CSharp/StudentScript.cs
 
       - name: Instalar Unity Hub 3.22.6 (versao antiga, caminho /opt)
         run: |
