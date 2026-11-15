@@ -574,9 +574,10 @@ jobs:
 
               static Shader toonShader;
               static Shader invisibleShader;
+              const float OutlineWidth = 0.005f; // espessura do contorno fino (0 = sem contorno)
 
-              // Remove TODOS os contornos: materiais "so contorno" ficam invisiveis e os shaders
-              // quebrados (Toony Colors Pro) ou com contorno viram um toon simples, sem contorno.
+              // Troca shaders quebrados do jogo por um toon simples (com contorno fino proprio).
+              // Materiais "so contorno" ficam invisiveis; folhas viram toon com recorte, dos dois lados.
               static void FixMaterials()
               {
                   try
@@ -591,10 +592,13 @@ jobs:
                           if (m == null || m.shader == null) continue;
                           if (m.shader == toonShader || m.shader == invisibleShader) continue;
                           string n = m.shader.name;
+                          string mn = m.name.ToLowerInvariant();
                           bool outline = n.IndexOf("outline", System.StringComparison.OrdinalIgnoreCase) >= 0;
                           bool tcp2 = n.Contains("Toony Colors Pro");
+                          bool leaf = mn.Contains("leaves") || mn.Contains("leaf");
+                          bool broken = !m.shader.isSupported || n == "Hidden/InternalErrorShader";
                           if (m.HasProperty("_Outline")) m.SetFloat("_Outline", 0f);
-                          if (!outline && !tcp2) continue;
+                          if (!outline && !tcp2 && !leaf && !broken) continue;
                           if (outline && n.IndexOf("only", System.StringComparison.OrdinalIgnoreCase) >= 0)
                           {
                               if (invisibleShader != null) m.shader = invisibleShader;
@@ -605,6 +609,7 @@ jobs:
                           Vector2 sc = m.HasProperty("_MainTex") ? m.GetTextureScale("_MainTex") : Vector2.one;
                           Vector2 of = m.HasProperty("_MainTex") ? m.GetTextureOffset("_MainTex") : Vector2.zero;
                           float cut = m.HasProperty("_Cutoff") ? m.GetFloat("_Cutoff") : 0f;
+                          if (leaf && cut < 0.5f) cut = 0.5f;
                           int q = m.renderQueue;
                           m.shader = toonShader;
                           m.SetTexture("_MainTex", tex);
@@ -616,6 +621,10 @@ jobs:
                           m.SetFloat("_SrcBlend", fade ? 5f : 1f);
                           m.SetFloat("_DstBlend", fade ? 10f : 0f);
                           m.SetFloat("_ZWrite", fade ? 0f : 1f);
+                          m.SetFloat("_Cull", leaf ? 0f : 2f);
+                          bool thin = !fade && !leaf && cut <= 0.01f && OutlineWidth > 0f;
+                          m.SetFloat("_OutlineWidth", thin ? OutlineWidth : 0f);
+                          m.SetColor("_OutlineColor", Color.black);
                           m.renderQueue = q;
                       }
                   }
@@ -624,7 +633,7 @@ jobs:
           }
           CSEOF
 
-      - name: Criar shaders sem contorno
+      - name: Criar shaders toon (contorno fino)
         run: |
           mkdir -p project/Assets/Resources
           cat > project/Assets/Resources/NoOutlineToon.shader <<'SHEOF1'
@@ -638,6 +647,9 @@ jobs:
                   _SrcBlend ("Src", Float) = 1
                   _DstBlend ("Dst", Float) = 0
                   _ZWrite ("ZWrite", Float) = 1
+                  _Cull ("Cull", Float) = 2
+                  _OutlineWidth ("Outline Width", Float) = 0
+                  _OutlineColor ("Outline Color", Color) = (0,0,0,1)
               }
               SubShader
               {
@@ -647,6 +659,7 @@ jobs:
                       Tags { "LightMode"="ForwardBase" }
                       Blend [_SrcBlend] [_DstBlend]
                       ZWrite [_ZWrite]
+                      Cull [_Cull]
                       CGPROGRAM
                       #pragma vertex vert
                       #pragma fragment frag
@@ -678,6 +691,39 @@ jobs:
                           clip(c.a - _Cutoff);
                           c.rgb *= i.shade;
                           return c;
+                      }
+                      ENDCG
+                  }
+                  Pass
+                  {
+                      Cull Front
+                      CGPROGRAM
+                      #pragma vertex vertO
+                      #pragma fragment fragO
+                      #include "UnityCG.cginc"
+                      float _OutlineWidth;
+                      fixed4 _OutlineColor;
+                      struct v2fo
+                      {
+                          float4 pos : SV_POSITION;
+                      };
+                      v2fo vertO (appdata_base v)
+                      {
+                          v2fo o;
+                          o.pos = UnityObjectToClipPos(v.vertex);
+                          if (_OutlineWidth <= 0.0)
+                          {
+                              o.pos = float4(2.0, 2.0, 2.0, 1.0);
+                              return o;
+                          }
+                          float3 norm = mul((float3x3)UNITY_MATRIX_IT_MV, v.normal);
+                          float2 offset = TransformViewToProjection(norm.xy);
+                          o.pos.xy += offset * o.pos.w * _OutlineWidth;
+                          return o;
+                      }
+                      fixed4 fragO (v2fo i) : SV_Target
+                      {
+                          return _OutlineColor;
                       }
                       ENDCG
                   }
@@ -734,6 +780,12 @@ jobs:
           cd project/Assets/Scripts/Assembly-CSharp
           perl -pi -e 's/Environment\.GetFolderPath\(Environment\.SpecialFolder\.MyDocuments\)/Application.persistentDataPath/g' GameConfig.cs
           grep -n "persistentDataPath" GameConfig.cs
+
+      - name: Corrigir fotos da galeria (DXT1 nao existe no celular)
+        run: |
+          cd project/Assets/Scripts/Assembly-CSharp
+          perl -pi -e 's/TextureFormat\.DXT1/TextureFormat.RGBA32/g' PhoneUIManager.cs
+          echo "Texturas RGBA32 na galeria: $(grep -c 'TextureFormat.RGBA32' PhoneUIManager.cs)"
 
       - name: Instalar Unity Hub 3.22.6 (versao antiga, caminho /opt)
         run: |
