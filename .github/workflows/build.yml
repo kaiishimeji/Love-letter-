@@ -142,10 +142,12 @@ jobs:
               GUIStyle style;
               Vector2 joyCenter;
               float joyRadius;
-              float unit;
+              float unit;   // tamanho dos botoes
+              float jUnit;  // referencia do joystick (nao mexer: mantem joystick e Esc no lugar)
               int joyFinger = -1;
               int lookFinger = -1;
               const float LookScale = 0.12f;
+              const float BtnSize = 0.14f; // tamanho dos botoes (fracao da altura da tela; 0.14 = igual a imagem de referencia)
 
               [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
               static void Boot()
@@ -218,35 +220,57 @@ jobs:
                   Layout();
               }
 
+              // Coloca o botao da tecla k com o centro em (cx, cy), sempre inteiro dentro da tela.
+              void Put(KeyCode k, float cx, float cy)
+              {
+                  for (int i = 0; i < btns.Count; i++)
+                  {
+                      if (btns[i].key != k) continue;
+                      float g = unit * 0.05f;
+                      float x = Mathf.Clamp(cx - unit * 0.5f, g, Screen.width - unit - g);
+                      float y = Mathf.Clamp(cy - unit * 0.5f, g, Screen.height - unit - g);
+                      btns[i].r = new Rect(x, y, unit, unit);
+                      return;
+                  }
+              }
+
               void Layout()
               {
                   float w = Screen.width;
                   float h = Screen.height;
-                  unit = Mathf.Min(w, h) * 0.17f;
-                  float g = unit * 0.12f;
-                  float m = unit * 0.3f;
-                  joyRadius = unit * 1.15f;
+
+                  // Joystick e Esc: EXATAMENTE onde ja estavam.
+                  jUnit = Mathf.Min(w, h) * 0.17f;
+                  float m = jUnit * 0.3f;
+                  joyRadius = jUnit * 1.15f;
                   joyCenter = new Vector2(m + joyRadius * 1.1f, m + joyRadius * 1.1f);
-                  int[] rows = { -1, 0, 0, 1, 1, 1, 2, 2, 2 };
-                  int[] cols = { -1, 1, 2, 0, 1, 2, 0, 1, 2 };
-                  for (int i = 1; i < btns.Count; i++)
-                  {
-                      float x = w - m - unit - (2 - cols[i]) * (unit + g);
-                      float y = m + (2 - rows[i]) * (unit + g);
-                      btns[i].r = new Rect(x, y, unit, unit);
-                  }
-                  float s = unit * 0.75f;
-                  btns[0].r = new Rect(m, h - m - s, s, s);
+                  float es = jUnit * 0.75f;
+                  btns[0].r = new Rect(m, h - m - es, es, es);
+
+                  // Demais botoes: posicoes tiradas da imagem de referencia.
+                  // Medidas em "alturas de tela" (h), a partir da borda direita e de baixo.
+                  unit = Mathf.Min(w, h) * BtnSize;
+                  Put(KeyCode.Alpha1, w - 0.049f * h, 0.756f * h);
+                  Put(KeyCode.C,      w - 0.099f * h, 0.558f * h);
+                  Put(KeyCode.F,      w - 0.256f * h, 0.405f * h);
+                  Put(KeyCode.Q,      w - 0.085f * h, 0.242f * h);
+                  Put(KeyCode.R,      w - 0.410f * h, 0.242f * h);
+                  Put(KeyCode.E,      w - 0.256f * h, 0.070f * h);
+                  Put(KeyCode.Tab,    w * 0.714f,     0.946f * h);
+
+                  // Shift: no alto-esquerdo do joystick (como na referencia), sem encostar nele.
+                  float sx = 0.085f * h;
+                  float need = joyRadius + unit * 0.5f + unit * 0.1f;
+                  float ddx = joyCenter.x - sx;
+                  float ddy = need * need - ddx * ddx;
+                  float sy = joyCenter.y + (ddy > 0f ? Mathf.Sqrt(ddy) : 0f);
+                  Put(KeyCode.LeftShift, sx, Mathf.Max(sy, 0.395f * h));
               }
 
               void Begin(Touch t)
               {
                   Vector2 p = t.position;
-                  if (joyFinger < 0 && (p - joyCenter).magnitude < joyRadius * 1.7f)
-                  {
-                      joyFinger = t.fingerId;
-                      return;
-                  }
+                  // Botoes primeiro (o Shift agora fica dentro da area de toque do joystick).
                   float pad = unit * 0.1f;
                   for (int i = 0; i < btns.Count; i++)
                   {
@@ -257,6 +281,11 @@ jobs:
                           btns[i].finger = t.fingerId;
                           return;
                       }
+                  }
+                  if (joyFinger < 0 && (p - joyCenter).magnitude < joyRadius * 1.7f)
+                  {
+                      joyFinger = t.fingerId;
+                      return;
                   }
                   if (lookFinger < 0 && p.x > Screen.width * 0.3f) lookFinger = t.fingerId;
               }
@@ -420,14 +449,15 @@ jobs:
               }
           }
 
-          // Ajustes de desempenho e correcoes para celulares de entrada (ex.: Moto G24).
-          // Mexa nos valores abaixo pra equilibrar qualidade x desempenho.
+          // Ajustes de desempenho para celulares de entrada (ex.: Moto G24).
+          // O jogo NAO fica mais travado no "low": so a PRIMEIRA abertura comeca em qualidade baixa.
+          // Depois disso, Qualidade, Sombras e Limite de FPS escolhidos no menu de opcoes do jogo valem.
           public static class MobileTune
           {
-              const int Fps = 60;              // limite de quadros por segundo (se esquentar, volte pra 30)
-              const float RenderScale = 0.7f;  // 1 = resolucao nativa; menor = mais leve
-              const int TextureLimit = 1;      // 0 = texturas cheias, 1 = metade (usa menos memoria)
-              const bool Shadows = false;      // sombras em tempo real (as mais pesadas do jogo)
+              const int MaxFps = 60;            // teto de FPS (o menu do jogo pode escolher menos, ex.: 30)
+              const float RenderScale = 0.7f;   // 1 = resolucao nativa; menor = mais leve (nao existe no menu do jogo)
+              const int TextureLimit = 1;       // 0 = texturas cheias, 1 = metade (menos memoria; nao existe no menu)
+              const int FirstQuality = 1;       // qualidade inicial so na 1a abertura: 0 Very Low, 1 Low, 2 Medium, 3 High...
 
               static bool resized;
 
@@ -436,7 +466,26 @@ jobs:
               {
                   if (Application.platform != RuntimePlatform.Android) return;
                   UnityEngine.SceneManagement.SceneManager.sceneLoaded += OnLoaded;
-                  Apply();
+                  if (PlayerPrefs.GetInt("MT_FirstRun", 0) == 0)
+                  {
+                      PlayerPrefs.SetInt("MT_FirstRun", 1);
+                      PlayerPrefs.Save();
+                      QualitySettings.SetQualityLevel(FirstQuality, true);
+                      QualitySettings.skinWeights = SkinWeights.TwoBones;
+                      QualitySettings.lodBias = 0.8f;
+                  }
+                  QualitySettings.masterTextureLimit = TextureLimit;
+                  QualitySettings.vSyncCount = 0;
+                  QualitySettings.realtimeReflectionProbes = false;
+                  QualitySettings.particleRaycastBudget = 16;
+                  QualitySettings.asyncUploadTimeSlice = 4;
+                  QualitySettings.asyncUploadBufferSize = 16;
+                  Application.targetFrameRate = MaxFps;
+                  if (!resized && Screen.height > 540)
+                  {
+                      resized = true;
+                      Screen.SetResolution(Mathf.RoundToInt(Screen.width * RenderScale), Mathf.RoundToInt(Screen.height * RenderScale), true);
+                  }
               }
 
               [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -450,34 +499,14 @@ jobs:
 
               static void OnLoaded(UnityEngine.SceneManagement.Scene s, UnityEngine.SceneManagement.LoadSceneMode m)
               {
-                  Apply();
                   MobileFixer.RequestFull();
               }
 
-              static void Apply()
+              // Segura o FPS no teto, mas respeita o que o menu do jogo escolheu (ex.: 30).
+              public static void KeepFps()
               {
-                  QualitySettings.vSyncCount = 0;
-                  QualitySettings.antiAliasing = 0;
-                  QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
-                  QualitySettings.pixelLightCount = 1;
-                  QualitySettings.softParticles = false;
-                  QualitySettings.realtimeReflectionProbes = false;
-                  QualitySettings.skinWeights = SkinWeights.TwoBones;
-                  QualitySettings.lodBias = 0.8f;
-                  QualitySettings.particleRaycastBudget = 16;
-                  QualitySettings.asyncUploadTimeSlice = 4;
-                  QualitySettings.asyncUploadBufferSize = 16;
-                  if (!Shadows) QualitySettings.shadows = ShadowQuality.Disable;
-                  else QualitySettings.shadowDistance = Mathf.Min(QualitySettings.shadowDistance, 20f);
-                  QualitySettings.masterTextureLimit = TextureLimit;
-                  Application.targetFrameRate = Fps;
-                  if (!resized && Screen.height > 540)
-                  {
-                      resized = true;
-                      int h = Mathf.RoundToInt(Screen.height * RenderScale);
-                      int w = Mathf.RoundToInt(Screen.width * RenderScale);
-                      Screen.SetResolution(w, h, true);
-                  }
+                  int f = Application.targetFrameRate;
+                  if (f <= 0 || f > MaxFps) Application.targetFrameRate = MaxFps;
               }
           }
 
@@ -504,6 +533,7 @@ jobs:
                       yield return w;
                       n++;
                       if (full) { full = false; FixMaterials(); }
+                      MobileTune.KeepFps();
                       if (n % 3 == 0) { FixParticles(); FixCameras(); }
                       WatchDream();
                   }
@@ -716,7 +746,11 @@ jobs:
                               o.pos = float4(2.0, 2.0, 2.0, 1.0);
                               return o;
                           }
+                          // A normal PRECISA ser normalizada: em malhas com escala diferente de 1 (o cabelo) ela vira enorme
+                          // e o contorno estoura numa mancha preta gigante.
                           float3 norm = mul((float3x3)UNITY_MATRIX_IT_MV, v.normal);
+                          float nlen = length(norm);
+                          norm = nlen > 0.00001 ? norm / nlen : float3(0, 0, 0);
                           float2 offset = TransformViewToProjection(norm.xy);
                           o.pos.xy += offset * o.pos.w * _OutlineWidth;
                           return o;
